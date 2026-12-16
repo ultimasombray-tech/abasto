@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Abasto - no clinic runs out</title>
+<style>
+  :root { --bg:#f6f4ef; --card:#fff; --ink:#1d2329; --muted:#6b7480; --line:#e4e0d6; --accent:#0f766e; --red:#c2412d; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, "Segoe UI", sans-serif; }
+  main { max-width:1180px; margin:0 auto; padding:28px 24px 48px; }
+  h1 { margin:0; font-size:32px; letter-spacing:-0.02em; }
+  h1 b { color:var(--accent); }
+  .sub { color:var(--muted); max-width:720px; margin:6px 0 22px; }
+  .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:18px; }
+  .kpi { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
+  .kpi small { color:var(--muted); display:block; }
+  .kpi .v { font-size:26px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .kpi .was { color:var(--muted); font-size:13px; }
+  .kpi .pct { color:var(--accent); font-weight:600; font-size:13px; }
+  .grid { display:grid; grid-template-columns:1.25fr 1fr; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px 18px; }
+  .card h2 { font-size:16px; margin:0 0 4px; }
+  .card p.note { color:var(--muted); font-size:13px; margin:0 0 12px; }
+  table.heat { border-collapse:separate; border-spacing:3px; width:100%; font-size:12px; }
+  table.heat th { color:var(--muted); font-weight:500; text-align:center; }
+  table.heat th.row { text-align:left; white-space:nowrap; font-weight:500; color:var(--ink); }
+  table.heat td { height:30px; border-radius:6px; text-align:center; font-variant-numeric:tabular-nums; cursor:default; }
+  td.na { background:repeating-linear-gradient(45deg,#f1eee7,#f1eee7 4px,#e9e5dc 4px,#e9e5dc 8px); color:transparent; }
+  .scale { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; margin-top:10px; }
+  .scale i { width:140px; height:10px; border-radius:5px; background:linear-gradient(90deg,#d8efe9,#f6d68a,#e0624c); }
+  ul.plan { list-style:none; padding:0; margin:0; max-height:520px; overflow:auto; }
+  ul.plan li { border-bottom:1px solid var(--line); padding:9px 2px; font-size:13px; }
+  ul.plan .med { font-weight:600; }
+  ul.plan .risk { float:right; font-variant-numeric:tabular-nums; }
+  ul.plan .risk s { color:var(--red); }
+  ul.plan .risk b { color:var(--accent); }
+  ul.plan .meta { color:var(--muted); font-size:12px; }
+  .tag { display:inline-block; font-size:10px; padding:1px 6px; border-radius:6px; background:#e5f0fb; color:#1f5c99; margin-left:4px; }
+  footer { color:var(--muted); font-size:12px; margin-top:18px; }
+  @media (max-width:900px){ .grid{grid-template-columns:1fr} .kpis{grid-template-columns:1fr 1fr} }
+</style>
+</head>
+<body>
+<main>
+  <h1>Abasto<b>.</b></h1>
+  <p class="sub">Two billion people lack reliable access to essential medicines, often while the clinic next door has boxes that will expire unused. Abasto forecasts each clinic's demand, spots who will run out before the next delivery, and moves stock between neighbours before it happens.</p>
+
+  <section class="kpis" id="kpis"><div class="kpi"><small>Running 10 simulated districts&hellip;</small></div></section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>Risk of running out before the next delivery &middot; <span id="today"></span></h2>
+      <p class="note">Each cell: one clinic, one medicine. Number = units in stock. Hatched = no fridge, so cold-chain medicines are not stocked there.</p>
+      <table class="heat" id="heat"></table>
+      <div class="scale">0 %<i></i>100 % chance of a stock-out &nbsp;&middot;&nbsp; * cold chain (2-8 &deg;C)</div>
+    </div>
+    <div class="card">
+      <h2>This week's transfers</h2>
+      <p class="note">Life-saving medicines first. Donors keep a 99 % service level for themselves; short-dated boxes go where they will be used.</p>
+      <ul class="plan" id="plan"></ul>
+    </div>
+  </section>
+  <footer>Simulated district with fictional clinic names. Forecasts: exponential smoothing for regular demand, Croston-SBA for intermittent demand. &middot; JSON at /api/status, /api/plan, /api/backtest</footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const pct = (x) => Math.round(x * 100) + " %";
+function color(r) {
+  const stops = [[0, [216, 239, 233]], [0.5, [246, 214, 138]], [1, [224, 98, 76]]];
+  for (let i = 1; i < stops.length; i++) {
+    if (r <= stops[i][0]) {
+      const [a, ca] = stops[i - 1], [b, cb] = stops[i], t = (r - a) / (b - a);
+      return `rgb(${ca.map((c, k) => Math.round(c + (cb[k] - c) * t)).join(",")})`;
+    }
+  }
+  return "rgb(224,98,76)";
+}
+
+async function main() {
+  const [status, plan] = await Promise.all([fetch("/api/status").then(r => r.json()), fetch("/api/plan").then(r => r.json())]);
+  $("today").textContent = status.today;
+  const clinicName = Object.fromEntries(status.clinics.map(c => [c.id, c.name.replace("Puesto de Salud ", "")]));
+  const medName = Object.fromEntries(status.medicines.map(m => [m.id, m.name]));
+  const cell = {};
+  for (const c of status.cells) cell[c.clinic + "/" + c.medicine] = c;
+
+  let html = "<tr><th></th>" + status.medicines.map(m => `<th title="${m.name}">${m.id}${m.cold ? "*" : ""}</th>`).join("") + "</tr>";
+  for (const c of status.clinics) {
+    html += `<tr><th class="row">${clinicName[c.id]}</th>`;
+    for (const m of status.medicines) {
+      const x = cell[c.id + "/" + m.id];
+      html += x
+        ? `<td style="background:${color(x.risk)}" title="${m.name}\n${x.stock} units, ~${x.dailyDemand.toFixed(1)}/day (${x.method})\nnext delivery in ${c.daysToDelivery} days\nrisk ${pct(x.risk)}">${x.stock}</td>`
+        : `<td class="na" title="No fridge">-</td>`;
+    }
+    html += "</tr>";
+  }
+  $("heat").innerHTML = html;
+
+  $("plan").innerHTML = plan.length ? plan.map(t => `<li>
+      <span class="risk"><s>${pct(t.riskBefore)}</s> &rarr; <b>${pct(t.riskAfter)}</b></span>
+      <span class="med">${t.units} &times; ${t.medicine}</span> ${clinicName[t.from]} &rarr; ${clinicName[t.to]}
+      ${medName[t.medicine].includes("insulin") || medName[t.medicine].includes("Oxytocin") ? '<span class="tag">cold chain</span>' : ""}
+      <div class="meta">${medName[t.medicine]} &middot; ${t.km} km &middot; lot expires ${t.expiry}</div></li>`).join("")
+    : "<li>No transfers needed today.</li>";
+
+  const bt = await fetch("/api/backtest").then(r => r.json());
+  const k = (label, key) => {
+    const was = bt.today[key], now = bt.abasto[key];
+    return `<div class="kpi"><small>${label}</small><div class="v">${Math.round(now).toLocaleString("en-US")}</div>
+      <span class="was">was ${Math.round(was).toLocaleString("en-US")}</span> <span class="pct">${Math.round((now / was - 1) * 100)} %</span></div>`;
+  };
+  $("kpis").innerHTML =
+    k(`Clinic-days out of stock (per district, ${bt.days} days)`, "stockoutDays") +
+    k("...of a life-saving medicine", "lifeSavingStockoutDays") +
+    k("Patients sent home without medicine", "patientsWithoutMedicine") +
+    k("Units expired on the shelf", "unitsExpired");
+}
+main();
+</script>
+</body>
+</html>
